@@ -1,3 +1,4 @@
+import { gradeAt } from "./engine";
 import React, { useEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { get, set } from "idb-keyval";
@@ -354,6 +355,18 @@ function App({ initial, history }: { initial: Profile[]; history: Log[] }) {
               />
             </div>
           ))}
+          {loaded && (
+            <small>
+              {loaded.data.missions
+                .map(
+                  (a, i) =>
+                    label(i ? p.gather : p.mission) +
+                    " · Grade " +
+                    gradeAt(a, p.levels[i + 1]),
+                )
+                .join(" / ")}
+            </small>
+          )}
           <hr />
           <div className="line">
             <b>Компаньоны · {p.crew.length}</b>
@@ -495,23 +508,15 @@ function App({ initial, history }: { initial: Profile[]; history: Log[] }) {
               ) : (
                 <>
                   <h2>{plan.title}</h2>
-                  {!!plan.rows.flatMap((x) => x.buy).length && (
+                  {!!plan.shopping.length && (
                     <div className="task">
                       <b>Купить на GTN</b>
-                      {plan.rows
-                        .flatMap((x) => x.buy)
-                        .map((a, i) => (
-                          <p key={i}>
-                            {a.name} × {a.quantity} ·{" "}
-                            {fmt(
-                              a.quantity *
-                                (loaded?.data.market.find(
-                                  (x) => x.item === a.id,
-                                )?.price || 0),
-                            )}{" "}
-                            кр.
-                          </p>
-                        ))}
+                      {plan.shopping.map((a, i) => (
+                        <p key={i}>
+                          {a.name} × {a.quantity} · {fmt(a.quantity * a.price)}{" "}
+                          кр.
+                        </p>
+                      ))}
                     </div>
                   )}
                   {plan.rows.map((r, i) => (
@@ -521,7 +526,8 @@ function App({ initial, history }: { initial: Profile[]; history: Log[] }) {
                           №{r.index + 1} · Влияние {r.inf}{" "}
                           {i === 0 && r.inf === Math.max(...p.crew)
                             ? "· максимальное"
-                            : ""}
+                            : "· по влиянию №" +
+                              (p.crew.filter((v) => v > r.inf).length + 1)}
                         </small>
                         <b>{dur(r.seconds)}</b>
                       </div>
@@ -533,9 +539,12 @@ function App({ initial, history }: { initial: Profile[]; history: Log[] }) {
                         <p>Сначала изготовьте {r.steps.join(", ")}</p>
                       )}
                       <p>
-                        На продажу{" "}
+                        Ожидается{" "}
                         {r.sell
-                          .map((a) => a.name + " × " + +a.quantity.toFixed(2))
+                          .map(
+                            (a) =>
+                              a.name + " × " + Number(a.quantity.toFixed(2)),
+                          )
                           .join(", ")}
                       </p>
                       <div className="line">
@@ -562,6 +571,19 @@ function App({ initial, history }: { initial: Profile[]; history: Log[] }) {
                       </div>
                     </div>
                   ))}
+                  <div className="task">
+                    <b>Продажа на GTN · 12 ч</b>
+                    {plan.listings.map((a) => (
+                      <p key={a.id}>
+                        {a.name} × {Number(a.quantity.toFixed(2))} ·{" "}
+                        {a.price ? fmt(a.price) + " кр./шт." : "без оценки"}
+                      </p>
+                    ))}
+                    <small>
+                      Выставляйте фактическую добычу. Количество в плане
+                      усреднено, цена указана до налога.
+                    </small>
+                  </div>
                 </>
               )}
               <details>

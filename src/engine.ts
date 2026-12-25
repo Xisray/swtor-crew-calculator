@@ -14,6 +14,23 @@ export type Profile = {
   blocked: string[];
 };
 type Material = { id: string; name: string; quantity: number };
+export function combine(items: Material[]) {
+  const amounts = new Map<string, Material>();
+  for (const x of items) {
+    const prev = amounts.get(x.id);
+    if (prev) prev.quantity += x.quantity;
+    else amounts.set(x.id, { ...x });
+  }
+  return [...amounts.values()];
+}
+export function gradeAt(missions: Mission[], level: number) {
+  return Math.max(
+    0,
+    ...missions
+      .filter((m) => !m.deprecated && !m.unlockable && m.skillLevel <= level)
+      .map((m) => m.grade || 0),
+  );
+}
 type Mission = {
   id: string;
   name: string;
@@ -325,6 +342,16 @@ export function solve(p: Profile, d: Data, samples: Sample[] = []) {
     return {
       title,
       spent,
+      shopping: combine(selected.flatMap((r) => r.buy)).map((x) => ({
+        ...x,
+        price: market.get(x.id)!.price,
+      })),
+      listings: combine(selected.flatMap((r) => r.sell)).map((x) => {
+        const m = market.get(x.id);
+        const price =
+          m?.sold7d && m.median7d ? Math.min(m.price, m.median7d) : 0;
+        return { ...x, price };
+      }),
       rows: selected.sort((a, b) => b.inf - a.inf),
       gain: selected.reduce((a, r) => a + r.gain, 0),
       seconds: Math.max(0, ...selected.map((r) => r.seconds)),

@@ -1,1 +1,23 @@
-{"name":"swtor-crew-calculator","private":true,"type":"module","scripts":{"dev":"vite","build":"tsc --noEmit && vite build --base=./","test":"node --experimental-strip-types --test tests/*.mjs"},"dependencies":{"react":"^19.2.0","react-dom":"^19.2.0","@supabase/supabase-js":"^2.95.0","idb-keyval":"^6.2.2"},"devDependencies":{"@types/react":"^19","@types/react-dom":"^19","typescript":"^5.9.3","vite":"^7.3.0","prettier":"^3.7.0"}}
+{
+  "name": "swtor-crew-calculator",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc --noEmit && vite build --base=./",
+    "test": "node --experimental-strip-types --test tests/*.mjs"
+  },
+  "dependencies": {
+    "react": "^19.2.0",
+    "react-dom": "^19.2.0",
+    "@supabase/supabase-js": "^2.95.0",
+    "idb-keyval": "^6.2.2"
+  },
+  "devDependencies": {
+    "@types/react": "^19",
+    "@types/react-dom": "^19",
+    "typescript": "^5.9.3",
+    "vite": "^7.3.0",
+    "prettier": "^3.7.0"
+  }
+}

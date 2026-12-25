@@ -1,19 +1,18 @@
 import { gradeAt } from "./engine";
 import React, { useEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
-import { get, set } from "idb-keyval";
+import { get, set, setMany } from "idb-keyval";
 import {
   careers,
   servers,
   fetchData,
-  db,
   fresh,
   valid,
   localStats,
   type Log,
 } from "./storage";
 import { materials } from "./grade";
-import type { Profile, Sample, solve } from "./engine";
+import type { Profile, solve } from "./engine";
 import "./style.css";
 
 const fmt = (x: number) => Math.round(x).toLocaleString("ru-RU");
@@ -42,8 +41,7 @@ function App({ initial, history }: { initial: Profile[]; history: Log[] }) {
   const [plans, result] = useState<ReturnType<typeof solve>>(),
     [chosen, choose] = useState(-1);
   const [page, show] = useState("Планы"),
-    [user, login] = useState(""),
-    [shared, stats] = useState<Sample[]>([]);
+    [open, expand] = useState(false);
   const [mid, pick] = useState(""),
     [outcome, status] = useState("normal"),
     [loot, fill] = useState<Record<string, number>>({}),
@@ -73,7 +71,7 @@ function App({ initial, history }: { initial: Profile[]; history: Log[] }) {
     let active = true;
     update(undefined);
     error("");
-    stats([]);
+
     pick("");
     fill({});
     choose(-1);
@@ -81,10 +79,6 @@ function App({ initial, history }: { initial: Profile[]; history: Log[] }) {
       .then((v) => {
         if (!active) return;
         update(v);
-        db?.rpc("crew_stats", { version: v.patch }).then(({ data, error }) => {
-          if (active && data) stats(data);
-          if (active && error) tell(error.message);
-        });
       })
       .catch((e) => {
         if (active) error(e.message);
@@ -94,13 +88,6 @@ function App({ initial, history }: { initial: Profile[]; history: Log[] }) {
     };
   }, [p.server, p.craft, p.gather, p.mission, refresh]);
   useEffect(() => {
-    if (!db) return;
-    const { data } = db.auth.onAuthStateChange((_, s) =>
-      login(s?.user.email || ""),
-    );
-    return () => data.subscription.unsubscribe();
-  }, []);
-  useEffect(() => {
     result(undefined);
     choose(-1);
     if (!loaded || !valid(p)) return;
@@ -108,10 +95,7 @@ function App({ initial, history }: { initial: Profile[]; history: Log[] }) {
       type: "module",
     });
     const personal = localStats(logs.filter((l) => l.patch === loaded.patch));
-    const samples = [
-      ...personal,
-      ...shared.filter((x) => !personal.some((y) => y.mission === x.mission)),
-    ];
+    const samples = personal;
     w.onmessage = (e) => (e.data ? result(e.data) : error("Ошибка расчёта"));
     w.onerror = () => error("Ошибка расчёта");
     const id = setTimeout(
@@ -122,7 +106,7 @@ function App({ initial, history }: { initial: Profile[]; history: Log[] }) {
       clearTimeout(id);
       w.terminate();
     };
-  }, [loaded, p, logs, shared]);
+  }, [loaded, p, logs]);
   const plan = plans?.[chosen],
     names = {
       ...loaded?.data.names,
@@ -136,12 +120,21 @@ function App({ initial, history }: { initial: Profile[]; history: Log[] }) {
         .map((m) => ({ ...m, k })),
     ) || [];
   const mission = missions.find((x) => x.id === mid) || missions[0];
-  function exportOne() {
+  function exportOne(all = false) {
     const a = document.createElement("a");
     a.href = URL.createObjectURL(
-      new Blob([JSON.stringify(p, null, 2)], { type: "application/json" }),
+      new Blob(
+        [
+          JSON.stringify(
+            all ? { version: 1, profiles: list, logs } : p,
+            null,
+            2,
+          ),
+        ],
+        { type: "application/json" },
+      ),
     );
-    a.download = "crew-" + p.name + ".json";
+    a.download = all ? "orbita-backup.json" : "crew-" + p.name + ".json";
     a.click();
     setTimeout(() => URL.revokeObjectURL(a.href), 1000);
   }
@@ -149,13 +142,58 @@ function App({ initial, history }: { initial: Profile[]; history: Log[] }) {
     if (!f) return;
     try {
       const a = JSON.parse(await f.text());
+      if (a?.version === 1) {
+        const id = (x: unknown) =>
+          typeof x === "string" && /^[a-zA-Z0-9-]{1,64}$/.test(x);
+        if (
+          !Array.isArray(a.profiles) ||
+          !a.profiles.every((v: Profile) => valid(v) && id(v.id)) ||
+          !Array.isArray(a.logs) ||
+          !a.logs.every(
+            (v: Log) =>
+              id(v.id) &&
+              typeof v.patch === "string" &&
+              typeof v.mission === "string" &&
+              ["fail", "normal", "critical"].includes(v.outcome) &&
+              v.drops &&
+              typeof v.drops === "object" &&
+              Object.entries(v.drops).every(
+                ([k, n]) =>
+                  /^\d+$/.test(k) && Number.isInteger(n) && n >= 0 && n <= 999,
+              ),
+          )
+        )
+          throw Error();
+        function merge<T extends { id: string }>(current: T[], incoming: T[]) {
+          return [
+            ...new Map(
+              [...incoming, ...current].map((x) => [x.id, x]),
+            ).values(),
+          ];
+        }
+        const profiles = merge(list, a.profiles),
+          entries = merge(logs, a.logs);
+        await setMany([
+          ["profiles", profiles],
+          ["logs", entries],
+        ]);
+        setList(profiles);
+        record(entries);
+        tell(
+          "Добавлено персонажей: " +
+            (profiles.length - list.length) +
+            ", записей: " +
+            (entries.length - logs.length),
+        );
+        return;
+      }
       if (!valid(a)) throw Error();
       select({ ...a, id: crypto.randomUUID() });
     } catch {
-      tell("Проверьте JSON персонажа");
+      tell("Не удалось импортировать JSON. Проверьте файл и свободное место.");
     }
   }
-  async function addLog(send: boolean) {
+  async function addLog() {
     if (!mission || !loaded) return;
     const drops =
       outcome === "fail"
@@ -172,39 +210,26 @@ function App({ initial, history }: { initial: Profile[]; history: Log[] }) {
       outcome,
       drops,
     };
-    if (send) {
-      if (!db || !user) return;
-      const { error } = await db.from("flights").insert(log);
-      if (error) return tell(error.message);
-    }
     const next = [log, ...logs];
-    await set("logs", next);
+    try {
+      await set("logs", next);
+    } catch {
+      return tell("Не удалось сохранить запись в браузере");
+    }
     record(next);
     fill({});
-    tell(
-      send ? "Результат опубликован и сохранён" : "Сохранено в этом браузере",
-    );
+    tell("Результат сохранён в журнале");
   }
-  async function sync(push: boolean) {
-    if (!db || !user) return;
-    if (push) {
-      const { error } = await db
-        .from("pilots")
-        .upsert({ id: p.id, profile: p });
-      tell(error?.message || "Профиль сохранён в облаке");
-    } else {
-      const { data, error } = await db.from("pilots").select("profile");
-      const a: Profile[] = data?.map((x) => x.profile).filter(valid) || [];
-      if (!a.length) return tell(error?.message || "Сохранённых профилей нет");
-      const merged = [
-        ...a,
-        ...list.filter((x) => !a.some((y) => y.id === x.id)),
-      ];
-      save(merged);
-      select(merged[0]);
-      tell("Загружено профилей: " + a.length);
-    }
+  function navigate(x: string) {
+    show(x);
+    expand(false);
+    tell("");
+    window.scrollTo(0, 0);
   }
+  useEffect(() => {
+    if (chosen >= 0)
+      document.getElementById("route")?.scrollIntoView({ block: "start" });
+  }, [chosen]);
   return (
     <>
       <header>
@@ -230,12 +255,12 @@ function App({ initial, history }: { initial: Profile[]; history: Log[] }) {
           ОРБИТА <small>SWTOR</small>
         </div>
         <nav>
-          {["Планы", "Журнал", "Профиль"].map((x) => (
+          {["Планы", "Журнал", "Данные"].map((x) => (
             <button
               key={x}
               className={x === page ? "active" : ""}
               onClick={() => {
-                show(x);
+                navigate(x);
                 tell("");
               }}
             >
@@ -245,7 +270,17 @@ function App({ initial, history }: { initial: Profile[]; history: Log[] }) {
         </nav>
       </header>
       <main>
-        <aside>
+        <button
+          className="toggle"
+          aria-expanded={open}
+          onClick={() => expand(!open)}
+        >
+          <span>
+            {p.name} · {p.craft}
+          </span>
+          <b>{open ? "Свернуть −" : "Настроить ＋"}</b>
+        </button>
+        <aside className={open ? "open" : ""}>
           <div className="line">
             <b>Персонаж</b>
             <button title="Добавить персонажа" onClick={() => select(fresh())}>
@@ -280,12 +315,13 @@ function App({ initial, history }: { initial: Profile[]; history: Log[] }) {
               onChange={(e) => edit({ name: e.target.value })}
             />
           </label>
-          <div className="line">
-            <button onClick={exportOne}>↓ JSON</button>
+          <div className="line tools">
+            <button onClick={() => exportOne()}>↓ Экспорт</button>
             <label className="link">
               ↑ Импорт
               <input
                 hidden
+                id="file"
                 type="file"
                 accept=".json"
                 onChange={(e) => {
@@ -356,28 +392,29 @@ function App({ initial, history }: { initial: Profile[]; history: Log[] }) {
             </div>
           ))}
           {loaded && (
-            <small>
-              {loaded.data.missions
-                .map(
-                  (a, i) =>
-                    label(i ? p.gather : p.mission) +
-                    " · Grade " +
-                    gradeAt(a, p.levels[i + 1]),
-                )
-                .join(" / ")}
-            </small>
+            <div className="grades">
+              {loaded.data.missions.map((a, i) => (
+                <small key={i}>
+                  {i ? "Сбор" : "Миссии"} · Grade {gradeAt(a, p.levels[i + 1])}
+                </small>
+              ))}
+            </div>
           )}
           <hr />
           <div className="line">
             <b>Компаньоны · {p.crew.length}</b>
             <span>
               <button
+                aria-label="Убрать компаньона"
                 disabled={p.crew.length === 1}
                 onClick={() => edit({ crew: p.crew.slice(0, -1) })}
               >
                 −
               </button>
-              <button onClick={() => edit({ crew: [...p.crew, 50] })}>
+              <button
+                aria-label="Добавить компаньона"
+                onClick={() => edit({ crew: [...p.crew, 50] })}
+              >
                 ＋
               </button>
             </span>
@@ -418,7 +455,7 @@ function App({ initial, history }: { initial: Profile[]; history: Log[] }) {
               checked={p.estimates}
               onChange={(e) => edit({ estimates: e.target.checked })}
             />{" "}
-            Включить гипотезы наград, в т. ч. Grade 11
+            Оценки наград, включая Grade 11
           </label>
           <label>
             <input
@@ -433,19 +470,27 @@ function App({ initial, history }: { initial: Profile[]; history: Log[] }) {
               Вернуть исключённые ({p.blocked.length})
             </button>
           )}
+          <button className="toggle primary" onClick={() => navigate(page)}>
+            Готово
+          </button>
         </aside>
         <article>
           <div className="line bar">
             <small>
-              {loaded
-                ? (loaded.offline ? "Кеш · " : "") +
-                  "GTN / " +
-                  p.server +
-                  " · " +
-                  new Date(loaded.asOf).toLocaleString("ru-RU") +
-                  " · " +
-                  loaded.patch
-                : err || "Загружаем рынок и профессии…"}
+              {loaded ? (
+                <>
+                  {loaded.offline ? "Кеш · " : ""}GTN / {p.server}
+                  <span className="stamp">
+                    {new Date(loaded.asOf).toLocaleString("ru-RU", {
+                      dateStyle: "short",
+                      timeStyle: "short",
+                    })}{" "}
+                    · {loaded.patch}
+                  </span>
+                </>
+              ) : (
+                err || "Загружаем рынок и профессии…"
+              )}
             </small>
             <button onClick={() => reload(refresh + 1)}>↻ Обновить</button>
           </div>
@@ -459,43 +504,89 @@ function App({ initial, history }: { initial: Profile[]; history: Log[] }) {
                 <small>ПЛАНИРОВЩИК ЭКИПАЖА</small>
                 <h1>Пути заработка</h1>
                 <p>
-                  Один параллельный запуск · {p.crew.length} комп. ·{" "}
-                  {fmt(p.budget)} кр.
+                  {p.craft} · Бюджет {fmt(p.budget)} кр.
                 </p>
               </section>
+              <div className="line section">
+                <b>Ожидаемая прибыль</b>
+                <small>За один запуск · после сборов</small>
+              </div>
               <div className="cards">
                 {plans?.map((q, i) => (
                   <button
                     key={i}
                     className={"card " + (chosen === i ? "on" : "")}
                     disabled={!q.rows.length}
-                    onClick={() => choose(i)}
+                    aria-pressed={i === chosen}
+                    onClick={() => {
+                      choose(i);
+                      if (chosen === i)
+                        document.getElementById("route")?.scrollIntoView();
+                    }}
                   >
-                    <small>
-                      0{i + 1} /{" "}
-                      {
-                        ["до 15 мин", "от 15 мин", "без лимита", "без покупок"][
-                          i
-                        ]
-                      }
-                    </small>
+                    <div className="cap">
+                      <svg
+                        aria-hidden="true"
+                        width="23"
+                        height="23"
+                        viewBox="0 0 24 24"
+                        fill="none"
+                        stroke="currentColor"
+                        strokeLinejoin="round"
+                        strokeLinecap="round"
+                        strokeWidth="1.7"
+                      >
+                        <path
+                          d={
+                            [
+                              "M14 2 4 14h7l-1 8 10-13h-7Z",
+                              "M21 14A9 9 0 0 1 10 3a9 9 0 1 0 11 11ZM17 3v6m-3-3h6",
+                              "M3 19 10 12l4 4 7-11M14 5h7v7",
+                              "M2 9l5-6h10l5 6-10 12ZM2 9h20M12 21 8 9l4-6 4 6Z",
+                            ][i]
+                          }
+                        />
+                      </svg>
+                      <small>
+                        {
+                          [
+                            "до 15 мин",
+                            "от 15 мин",
+                            "без лимита",
+                            "без покупок",
+                          ][i]
+                        }
+                      </small>
+                      <span>{chosen === i ? "✓" : "↗"}</span>
+                    </div>
                     <h3>{q.title}</h3>
                     <strong>
-                      {q.rows.length
-                        ? "+" + fmt(q.gain) + " кр."
-                        : "Нет вариантов"}
+                      {q.rows.length ? "+" + fmt(q.gain) : "Нет вариантов"}{" "}
+                      {q.rows.length > 0 && <em>кр.</em>}
                     </strong>
-                    <p>
-                      {q.rows.length
-                        ? dur(q.seconds) + " · затраты " + fmt(q.spent) + " кр."
-                        : "Измените настройки"}
-                    </p>
-                    <small>
-                      {q.rows.some((x) => x.source.includes("Гипотеза"))
-                        ? "Есть гипотезы · "
-                        : ""}
-                      {q.rows.length ? q.rows.length + " назнач. ↗" : ""}
-                    </small>
+                    <div className="metrics">
+                      {q.rows.length ? (
+                        <>
+                          <span>
+                            Время<b>{dur(q.seconds)}</b>
+                          </span>
+                          <span>
+                            Затраты<b>{fmt(q.spent)} кр.</b>
+                          </span>
+                          <span>
+                            Экипаж
+                            <b>
+                              {q.rows.length} / {p.crew.length}
+                            </b>
+                          </span>
+                        </>
+                      ) : (
+                        <span>Измените бюджет или состав экипажа</span>
+                      )}
+                    </div>
+                    {q.rows.some((x) => x.source.includes("Гипотеза")) && (
+                      <small>Оценка по гипотезе</small>
+                    )}
                   </button>
                 ))}
               </div>
@@ -507,7 +598,16 @@ function App({ initial, history }: { initial: Profile[]; history: Log[] }) {
                 </p>
               ) : (
                 <>
-                  <h2>{plan.title}</h2>
+                  <div id="route" className="line">
+                    <h2>{plan.title}</h2>
+                    <button
+                      onClick={() =>
+                        document.querySelector(".cards")?.scrollIntoView()
+                      }
+                    >
+                      ↑ К путям
+                    </button>
+                  </div>
                   {!!plan.shopping.length && (
                     <div className="task">
                       <b>Купить на GTN</b>
@@ -555,7 +655,7 @@ function App({ initial, history }: { initial: Profile[]; history: Log[] }) {
                               pick(r.id);
                               assign(r.index);
                               fill({});
-                              show("Журнал");
+                              navigate("Журнал");
                             }}
                           >
                             Внести результат
@@ -607,16 +707,13 @@ function App({ initial, history }: { initial: Profile[]; history: Log[] }) {
           ) : page === "Журнал" ? (
             <>
               <h1>Журнал миссий</h1>
-              <p>
-                Локально — {logs.length} записей. Общая статистика —{" "}
-                {new Set(shared.map((x) => x.mission)).size} миссий.
-              </p>
+              <p>Записей в этом браузере · {logs.length}</p>
               {mission && (
                 <form
                   className="task"
                   onSubmit={(e) => {
                     e.preventDefault();
-                    addLog(false);
+                    addLog();
                   }}
                 >
                   <label>
@@ -698,72 +795,56 @@ function App({ initial, history }: { initial: Profile[]; history: Log[] }) {
                       ))}
                     </>
                   )}
-                  <button className="primary">Сохранить у себя</button>
-                  {user && (
-                    <button type="button" onClick={() => addLog(true)}>
-                      Сохранить и поделиться
-                    </button>
-                  )}
+                  <button className="primary">Сохранить результат</button>
                   <p>
-                    {user
-                      ? "При публикации отправляются миссия, патч, навык, влияние, исход и добыча."
-                      : "Отправка в общую статистику доступна после входа."}
+                    Результат останется в браузере и уточнит прогноз этой
+                    миссии.
                   </p>
                 </form>
               )}
               {logs.slice(0, 12).map((l) => (
-                <p key={l.id}>
+                <p className="entry" key={l.id}>
                   {missions.find((m) => m.id === l.mission)?.name || l.mission}{" "}
-                  · {l.outcome} ·{" "}
-                  {Object.values(l.drops).reduce((a, b) => a + b, 0)} шт.
+                  ·{" "}
+                  {l.outcome === "fail"
+                    ? "Провал"
+                    : l.outcome === "critical"
+                      ? "Крит"
+                      : "Успех"}{" "}
+                  · {Object.values(l.drops).reduce((a, b) => a + b, 0)} шт.
                 </p>
               ))}
             </>
           ) : (
             <>
-              <h1>Профиль</h1>
-              <p>
-                Персонажи сохраняются в этом браузере автоматически. Для
-                переноса используйте JSON.
-              </p>
-              {!db ? (
-                <p>Облачная синхронизация пока не подключена.</p>
-              ) : user ? (
-                <>
-                  <p>{user}</p>
-                  <button onClick={() => sync(true)}>Сохранить в облаке</button>
-                  <button onClick={() => sync(false)}>
-                    Загрузить из облака
-                  </button>
-                  <button onClick={() => db?.auth.signOut()}>Выйти</button>
-                </>
-              ) : (
-                <form
-                  onSubmit={async (e) => {
-                    e.preventDefault();
-                    const email = new FormData(e.currentTarget).get(
-                      "email",
-                    ) as string;
-                    const r = await db!.auth.signInWithOtp({
-                      email,
-                      options: {
-                        emailRedirectTo: location.origin + location.pathname,
-                      },
-                    });
-                    tell(r.error?.message || "Проверьте почту");
-                  }}
+              <h1>Данные на устройстве</h1>
+              <div className="task">
+                <h3>Резервная копия</h3>
+                <p>
+                  Персонажей — {list.length} · Записей в журнале — {logs.length}
+                </p>
+                <p>
+                  Создайте копию перед очисткой браузера или переносом на другое
+                  устройство. Импорт добавляет только отсутствующие записи из
+                  копии. Отдельный JSON персонажа добавит его как нового.
+                </p>
+                <button className="primary" onClick={() => exportOne(true)}>
+                  Скачать всё в JSON
+                </button>
+                <button
+                  onClick={() => document.getElementById("file")?.click()}
                 >
-                  <input
-                    type="email"
-                    name="email"
-                    required
-                    placeholder="Email"
-                  />
-                  <button className="primary">
-                    Войти или зарегистрироваться по ссылке
-                  </button>
-                </form>
-              )}
+                  Импортировать JSON
+                </button>
+              </div>
+              <div className="task">
+                <h3>Локальное хранение</h3>
+                <p>
+                  Имена, бюджет, настройки и результаты миссий остаются в
+                  браузере. Для обновления цен и профессий используются открытые
+                  данные Jedipedia.
+                </p>
+              </div>
             </>
           )}
           <footer>
@@ -788,3 +869,6 @@ Promise.all([get("profiles"), get("logs")])
   .catch(() => {
     document.body.innerText = "Разрешите хранение данных сайта в браузере.";
   });
+
+if (import.meta.env.PROD && "serviceWorker" in navigator)
+  navigator.serviceWorker.register("./offline.js").catch(() => {});

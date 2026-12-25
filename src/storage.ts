@@ -1,10 +1,5 @@
 import { get, set } from "idb-keyval";
-import { createClient } from "@supabase/supabase-js";
 import type { Data, Profile, Sample } from "./engine";
-const url = import.meta.env.VITE_SUPABASE_URL,
-  key = import.meta.env.VITE_SUPABASE_KEY;
-export const db =
-  url && key?.startsWith("sb_publishable_") ? createClient(url, key) : null;
 export const careers: Record<string, string[]> = {
   Artifice: ["treasure-hunting", "archaeology"],
   Synthweaving: ["underworld-trading", "archaeology"],
